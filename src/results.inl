@@ -99,6 +99,9 @@ void rebuild(bool preserveSelection = true) {
         }
     }
 
+    if(mode==Mode::Displays)build_display_rows(q);
+    if(resultMode==Mode::Home&&(parse_display_query(q)||lower(q).starts_with(L"desk ")))
+        rows.push_back({L"Display Control",L"Preview command",L"monitor",Action::DisplayOpen,0,q,25000});
     if (resultMode == Mode::Home) {
         struct Feature { const wchar_t* name; const wchar_t* aliases; const wchar_t* detail; const wchar_t* icon; Action action; int index; };
         const Feature features[] = {
@@ -111,11 +114,12 @@ void rebuild(bool preserveSelection = true) {
             {L"Refresh Rates", L"refresh rates currency exchange update currencies", L"", L"refresh-cw", Action::RefreshRates, 0},
             {L"Refresh Apps", L"refresh apps rescan index", L"", L"refresh-cw", Action::RefreshApps, 0},
             {L"Check for Updates", L"check updates update version release download", L"Open the release page", L"refresh-cw", Action::Updates, 0},
+            {L"Display Control", L"displays display monitor screen brightness dim volume audio", L"Brightness and audio for your desk", L"monitor", Action::Mode, int(Mode::Displays)},
             {L"About Minicast", L"about minicast version", L"Minicast " MINICAST_VERSION_WSTRING, L"app-window", Action::About, 0}
         };
         for (size_t i = 0; i < std::size(features); ++i) {
             const auto& feature = features[i];
-            if (q.empty() && i >= 6) continue;
+            if (q.empty() && i >= 6 && feature.index!=int(Mode::Displays)) continue;
             int score = std::max(fuzzy_score(q, feature.name), fuzzy_score(q, feature.aliases));
             if (!score && conversionCard && (i==0||i==1||i==2||i==5))score=1;
             if (score) rows.push_back({feature.name, feature.detail, feature.icon, feature.action,
@@ -191,7 +195,7 @@ void rebuild(bool preserveSelection = true) {
         auto found = std::find_if(rows.begin(), rows.end(), [&](const Row& row) {
             if (row.action != previousRow->action) return false;
             if (row.identity || previousRow->identity) return row.identity == previousRow->identity;
-            if (row.action == Action::App) return row.value == previousRow->value;
+            if (row.action == Action::App || row.action == Action::DisplayDevice) return row.value == previousRow->value;
             return row.index == previousRow->index && row.title == previousRow->title;
         });
         selected = found == rows.end() ? 0 : int(found - rows.begin());

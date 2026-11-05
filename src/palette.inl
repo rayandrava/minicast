@@ -82,7 +82,7 @@ struct ScrollbarGeometry {float x=0,top=0,height=0,thumbTop=0,thumbHeight=0,maxi
 ScrollbarGeometry scrollbar_geometry() const {
     ScrollbarGeometry bar;
     if(mode==Mode::Camera)return bar;
-    bar.x=(clipboard_view()?283.f:750.f)-11;
+    bar.x=(mode==Mode::Displays?250.f:clipboard_view()?283.f:750.f)-11;
     bar.top=emoji_view()?71.f:list_top()+3;
     bar.height=FOOTER_TOP-5-bar.top;
     float fraction=1;
@@ -137,6 +137,7 @@ void layout() {
     SendMessageW(edit,WM_SETFONT,reinterpret_cast<WPARAM>(inputFont),TRUE);position_edit();
 }
 std::wstring placeholder() {
+    if(mode==Mode::Displays)return L"Search displays & audio…";
     if(mode==Mode::Emoji)return L"Search emoji…";
     if(mode==Mode::Clipboard)return L"Search clipboard…";
     if(mode==Mode::Camera)return L"Camera Mirror";
@@ -181,12 +182,14 @@ int row_at(float x,float y) const {
     if(emoji_view()) {
         for(auto& tile:grid){auto r=tile.bounds;r.top-=gridOffset;r.bottom-=gridOffset;if(x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom)return tile.row;}return -1;
     }
+    if(mode==Mode::Displays&&x>=250)return -1;
     if(clipboard_view()&&x>=283)return -1;
     if(conversionCard&&y>=94&&y<220)return 0;
     if(y<list_top())return -1;
     auto visible=visible_list(scroll);
     for(int n=0;n<visible.count;++n){auto position=visible.items[n];if(y>=position.y&&y<position.y+ROW_HEIGHT)return position.row;}return -1;
 }
+#include "display_palette.inl"
 void paint_header() {
     // Input, header, results and footer share the single backdrop painted below.
     if(mode!=Mode::Home){rect(15,21,22,22,selection(),4);draw_icon("arrow-left",19,25,14,ink());}
@@ -217,17 +220,17 @@ std::wstring row_shortcut(const Row& row) const {
     if(row.action==Action::App)id=L"app:"+row.value;
     else if(row.action==Action::Mode){
         auto next=Mode(row.index);
-        id=next==Mode::Apps?L"apps.open":next==Mode::Emoji?L"emoji.open":next==Mode::Clipboard?L"clipboard.open":next==Mode::Camera?L"camera.toggle":L"";
+        id=next==Mode::Displays?L"displays.open":next==Mode::Apps?L"apps.open":next==Mode::Emoji?L"emoji.open":next==Mode::Clipboard?L"clipboard.open":next==Mode::Camera?L"camera.toggle":L"";
         if(next==Mode::Convert){for(const auto& binding:bindings)if(binding.id.starts_with(L"converter."))return hotkey_name(binding);}
     }
     if(!id.empty())for(const auto& binding:bindings)if(binding.id==id)return hotkey_name(binding);
     return {};
 }
 void paint_list() {
-    bool clip=clipboard_view();float width=clip?283.f:750.f;
+    bool clip=clipboard_view();float width=mode==Mode::Displays?250.f:clip?283.f:750.f;
     if(scrollbar_geometry().maximum>0)width-=12;
     auto visible=visible_list(scroll);
-    if(!conversionCard&&!(!rows.empty()&&list_group_header(0)))text(clip?L"Clipboard History":query.empty()?L"Suggestions":L"Results",15,76,width-30,20,small.p,muted());
+    if(!conversionCard&&!(!rows.empty()&&list_group_header(0)))text(mode==Mode::Displays?L"Displays & audio":clip?L"Clipboard History":query.empty()?L"Suggestions":L"Results",15,76,width-30,20,small.p,muted());
     std::vector<std::wstring> visibleApps;
     for(int n=0;n<visible.count;++n){auto& row=rows[visible.items[n].row];if(row.action==Action::App)visibleApps.push_back(row.value);}
     appIcons.request(hwnd,MSG_ICONS,visibleApps);
@@ -359,6 +362,7 @@ void paint_camera() {
     text(camera.status(),16,413,718,18,small.p,muted());
 }
 std::wstring primary_label() const {
+    if(mode==Mode::Displays)return display_primary();
     if(mode==Mode::Camera)return L"Save Snapshot";
     if(rows.empty()||selected>=int(rows.size()))return L"";
     auto& row=rows[selected];
@@ -370,6 +374,7 @@ void paint_footer() {
     std::wstring label=L"";std::string glyph="settings-2";
     if(emoji_view()){label=selected<int(rows.size())?rows[selected].title:L"Emoji";glyph="smile";}
     if(clipboard_view()){label=L"Clipboard History";glyph="clipboard";}
+    if(mode==Mode::Displays){label=L"Display Control";glyph="monitor";}
     if(mode==Mode::Camera){label=L"Camera Mirror";glyph="camera";}
     draw_icon(glyph,14,447,17,muted());
     text(toast.empty()?(label.empty()?status:label):toast,37,445,385,24,small.p,muted());
@@ -386,8 +391,8 @@ bool render_frame() {
     float opacity=surface.acrylic?(light?.72f:.70f):1.f;
     rect(0,0,750,475,color(GetRValue(tint),GetGValue(tint),GetBValue(tint),opacity),8);
     paint_header();
-    if(mode==Mode::Camera)paint_camera();else if(emoji_view())paint_emoji();else if(clipboard_view())paint_clipboard();else if(conversionCard)paint_conversion();else paint_list();
-    if(rows.empty()&&mode!=Mode::Camera&&!clipboard_view())aligned(indexing&&apps.empty()?L"Finding apps…":L"No Results",175,225,400,29,body.p,muted(),DWRITE_TEXT_ALIGNMENT_CENTER);
+    if(mode==Mode::Displays)paint_displays();else if(mode==Mode::Camera)paint_camera();else if(emoji_view())paint_emoji();else if(clipboard_view())paint_clipboard();else if(conversionCard)paint_conversion();else paint_list();
+    if(rows.empty()&&mode!=Mode::Displays&&mode!=Mode::Camera&&!clipboard_view())aligned(indexing&&apps.empty()?L"Finding apps…":L"No Results",175,225,400,29,body.p,muted(),DWRITE_TEXT_ALIGNMENT_CENTER);
     paint_footer();if(popup)paint_popup();
     auto hr=target->EndDraw();if(SUCCEEDED(hr))hr=surface.present();
     if(FAILED(hr))release_graphics();

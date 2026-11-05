@@ -44,6 +44,10 @@ $versionHeader = @"
 if ($LASTEXITCODE -ne 0) { throw 'Application icon resource compilation failed' }
 $common = @('c++','-std=c++20','-O2','-DNDEBUG','-DUNICODE','-D_UNICODE','-DWINVER=0x0A00','-Wall','-Wextra','-Wno-missing-field-initializers','-Isrc','-Ibuild','-target','x86_64-windows-gnu')
 if ($Test) {
+    & $compiler @common 'tests/display_tests.cpp' '-o' 'build/display_tests.exe'
+    if ($LASTEXITCODE -ne 0) { throw 'Display tests compilation failed' }
+    & '.\build\display_tests.exe'
+    if ($LASTEXITCODE -ne 0) { throw 'Display tests failed' }
     & $compiler @common 'tests/core_tests.cpp' 'src/core.cpp' 'src/calculator.cpp' '-o' 'build/core_tests.exe'
     if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
     & '.\build\core_tests.exe'
@@ -93,7 +97,7 @@ if ($Test) {
     & '.\build\camera_image_tests.exe'
     if ($LASTEXITCODE -ne 0) { throw 'Camera image tests failed' }
 }
-& $compiler @common 'src/main.cpp' 'src/core.cpp' 'src/calculator.cpp' 'src/platform.cpp' 'src/camera.cpp' 'src/lucide.cpp' 'src/surface.cpp' 'src/app_icons.cpp' 'src/brand_icons.cpp' 'src/theme.cpp' 'src/local_currency.cpp' 'src/startup.cpp' 'src/search_input.cpp' 'build/minicast.res' '-o' $Output '-Wl,--subsystem,windows' '-municode' '-s' '-luser32' '-lgdi32' '-ldwmapi' '-ld2d1' '-ldwrite' '-ld3d11' '-ldxgi' '-ldcomp' '-lshell32' '-lole32' '-loleaut32' '-luuid' '-lcomctl32' '-lcrypt32' '-lwinhttp' '-lmfplat' '-lmfreadwrite' '-lmfuuid' '-lmf' '-lwindowscodecs' '-lpropsys' '-lwtsapi32' '-lpsapi' '-ladvapi32' '-luxtheme' '-limm32'
+& $compiler @common 'src/main.cpp' 'src/display_control.cpp' 'src/core.cpp' 'src/calculator.cpp' 'src/platform.cpp' 'src/camera.cpp' 'src/lucide.cpp' 'src/surface.cpp' 'src/app_icons.cpp' 'src/brand_icons.cpp' 'src/theme.cpp' 'src/local_currency.cpp' 'src/startup.cpp' 'src/search_input.cpp' 'build/minicast.res' '-o' $Output '-Wl,--subsystem,windows' '-municode' '-s' '-luser32' '-lgdi32' '-ldwmapi' '-ld2d1' '-ldwrite' '-ld3d11' '-ldxgi' '-ldcomp' '-lshell32' '-lole32' '-loleaut32' '-luuid' '-lcomctl32' '-lcrypt32' '-lwinhttp' '-lmfplat' '-lmfreadwrite' '-lmfuuid' '-lmf' '-lwindowscodecs' '-lpropsys' '-lwtsapi32' '-lpsapi' '-ladvapi32' '-luxtheme' '-limm32' '-ldxva2' '-lwbemuuid'
 if ($LASTEXITCODE -ne 0) { throw 'Application compilation failed' }
 # Verify the artifact instead of trusting compiler flags: this Zig driver can
 # ignore -mwindows. A console-subsystem build opens an unwanted terminal.

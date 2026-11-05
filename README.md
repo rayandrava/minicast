@@ -11,6 +11,7 @@ A small, keyboard-first Windows launcher. Native C++20, Win32, Direct2D and Dire
 - Find emoji and paste them into your previous app.
 - Keep optional, locally encrypted text and image clipboard history for 7, 14 or 30 days.
 - Open a webcam mirror with optional PNG snapshots.
+- Adjust built-in and external display brightness and paired audio with searchable commands, desk presets, and fluid sliders.
 - Configure global shortcuts for the launcher, features and individual apps.
 
 Clipboard history has All Types, Text and Images filters, image previews, pixel dimensions and stored size. PNG and Windows bitmap clipboard formats are supported.
@@ -40,11 +41,17 @@ Default launcher shortcut: **Ctrl+Alt+Space**. Open Settings with the slider ico
 | `emoji happy` | Find an emoji |
 | `clipboard invoice` | Search retained clipboard text or `image` |
 | `camera` | Open the webcam mirror |
+| `displays` | Adjust brightness and audio for connected devices |
+| `brightness all 60` | Preview setting supported displays to 60% |
+| `volume laptop 30` | Preview setting paired laptop audio to 30% |
+| `desk evening` | Preview a saved display/audio preset |
 | `refresh apps` / `refresh rates` | Refresh the respective cache |
 | `about minicast` | Show the build version |
 | `check for updates` | Open the configured GitHub Releases page |
 
 Enter opens a result or copies a conversion. Emoji and clipboard results also attempt to paste into the previously focused app; **Ctrl+Enter** copies only. **Ctrl+K** opens actions. The camera starts only when its command is opened and stops when hidden. Enter saves a snapshot; Ctrl+Enter copies it.
+
+Display Control combines reliably matched display/audio devices and lets you choose an audio output manually. External hardware control requires a compatible monitor and connection. Slider ticks span the full track; slow movement near a tick engages snapping, while fast drags remain free. Display preferences and presets stay local.
 
 ## Updates
 

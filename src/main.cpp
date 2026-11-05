@@ -1,5 +1,10 @@
 #include "platform.hpp"
 #include "camera.hpp"
+#include "display_control.hpp"
+#include "display_query.hpp"
+#include "display_motion.hpp"
+#include "display_pairing.hpp"
+#include <iomanip>
 #include "clipboard_image.hpp"
 #include "lucide.hpp"
 #include "surface.hpp"
@@ -38,12 +43,12 @@
 
 using namespace mini;
 namespace {
-constexpr UINT MSG_TRAY=WM_APP+1,MSG_APPS=WM_APP+2,MSG_CLIP=WM_APP+3,MSG_RATE=WM_APP+4,MSG_CAMERA=WM_APP+5,MSG_SHOW=WM_APP+6,MSG_STATUS=WM_APP+7,MSG_QUERY=WM_APP+8,MSG_ICONS=WM_APP+9;
-constexpr int ID_QUERY=100,TIMER_PASTE=2,TIMER_TOAST=3,TIMER_SMOKE=4,TIMER_TRIM_GRAPHICS=5,TIMER_HISTORY_EXPIRY=6,TIMER_SCROLL=7;
+constexpr UINT MSG_TRAY=WM_APP+1,MSG_APPS=WM_APP+2,MSG_CLIP=WM_APP+3,MSG_RATE=WM_APP+4,MSG_CAMERA=WM_APP+5,MSG_SHOW=WM_APP+6,MSG_STATUS=WM_APP+7,MSG_QUERY=WM_APP+8,MSG_ICONS=WM_APP+9,MSG_DISPLAYS=WM_APP+10;
+constexpr int ID_QUERY=100,TIMER_PASTE=2,TIMER_TOAST=3,TIMER_SMOKE=4,TIMER_TRIM_GRAPHICS=5,TIMER_HISTORY_EXPIRY=6,TIMER_SCROLL=7,TIMER_DISPLAY_FADE=8;
 constexpr int PALETTE_WIDTH=750,PALETTE_HEIGHT=475,ROW_TOP=92,ROW_HEIGHT=38,VISIBLE_ROWS=9,FOOTER_TOP=434;
 constexpr int SETTINGS_COMMAND=201,SETTINGS_HOTKEY=202,SETTINGS_REMOVE=205,SETTINGS_HISTORY=206,SETTINGS_CLEAR=207,SETTINGS_REFRESH=208;
-enum class Mode { Home,Apps,Convert,Emoji,Clipboard,Camera };
-enum class Action { App,Copy,Mode,Settings,EnableHistory,ClearHistory,RefreshRates,RefreshApps,Query,Updates,About };
+enum class Mode { Home,Apps,Convert,Emoji,Clipboard,Camera,Displays };
+enum class Action { App,Copy,Mode,Settings,EnableHistory,ClearHistory,RefreshRates,RefreshApps,Query,Updates,About,DisplayOpen,DisplayDevice };
 struct Row {std::wstring title,detail,glyph;Action action;int index=0;std::wstring value;int score=0;uint64_t identity=0;std::wstring group;};
 struct GridTile {int row;D2D1_RECT_F bounds;};
 struct GridSection {std::wstring name;int count;float y;};
@@ -54,7 +59,7 @@ struct CapturedClipboard {DWORD sequence;uint64_t generation;std::wstring text;s
 const std::pair<const wchar_t*,const wchar_t*> commands[]={
     {L"launcher.open",L"Open launcher"},{L"apps.open",L"Search apps"},{L"converter.units",L"Unit converter"},
     {L"converter.currency",L"Currency converter"},{L"converter.time",L"Time converter"},{L"emoji.open",L"Emoji picker"},
-    {L"clipboard.open",L"Clipboard history"},{L"camera.toggle",L"Webcam mirror"},{L"clipboard.pause",L"Pause / resume clipboard"}
+    {L"displays.open",L"Display Control"},{L"clipboard.open",L"Clipboard history"},{L"camera.toggle",L"Webcam mirror"},{L"clipboard.pause",L"Pause / resume clipboard"}
 };
 LRESULT CALLBACK window_proc(HWND,UINT,WPARAM,LPARAM);
 LRESULT CALLBACK settings_proc(HWND,UINT,WPARAM,LPARAM);
@@ -62,6 +67,19 @@ LRESULT CALLBACK edit_proc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 
 struct App {
     HINSTANCE instance;HWND hwnd=nullptr,edit=nullptr,settings=nullptr,previous=nullptr,pasteTarget=nullptr;
+    DisplayControl displays;DisplaySnapshot displayState;
+    std::map<std::wstring,std::wstring> displayNames,displayAudio;
+    std::map<std::wstring,std::vector<DisplayWrite>> displayPresets;
+    std::map<std::wstring,std::vector<std::wstring>> displayGroups;
+    std::vector<DisplayWrite> displayUndo;
+    bool displayLoaded=false;int displayFocus=-1,displayDrag=-1,displayDragValue=0;
+    std::wstring displayDragId;uint64_t displayDragGeneration=0;
+    float displayDragLeft=0,displayDragWidth=1,displayDragOffset=0;
+    DisplayMotion displayMotion[2];std::wstring displayMotionId[2];
+    std::chrono::steady_clock::time_point displayPointerTime{};
+    float displayTextAlpha[2][2]={{1,1},{1,1}};
+    std::chrono::steady_clock::time_point displayFadeTime[2]{};
+    std::wstring displayPairTarget;std::vector<std::wstring> displayPairChoices;
     BrandIcons brandIcons;
     UINT dpi=96;float scale=1;HFONT inputFont=nullptr,settingsFont=nullptr;HBRUSH editBrush=nullptr;bool light=system_uses_light_theme();
     Com<ID2D1Factory> factory;NativeSurface surface;Lucide lucide;Com<ID2D1RenderTarget> target;Com<ID2D1SolidColorBrush> brush;Com<IDWriteFactory> textFactory;
@@ -289,7 +307,7 @@ struct App {
     }
 #include "palette.inl"
     void hint(){InvalidateRect(edit,nullptr,TRUE);}
-    void set_mode(Mode next){popup=0;gridOffset=0;cameraPending=false;if(mode==Mode::Camera&&next!=Mode::Camera){camera.stop();cameraBitmap.reset();cameraSequence=0;}mode=next;query.clear();SetWindowTextW(edit,L"");selected=scroll=0;hint();if(next==Mode::Camera)cameraPending=!camera.start(hwnd,MSG_CAMERA,cameraDevice);rebuild(false);if(IsWindowVisible(hwnd))SetFocus(edit);}
+    void set_mode(Mode next){popup=0;gridOffset=0;cameraPending=false;if(mode==Mode::Camera&&next!=Mode::Camera){camera.stop();cameraBitmap.reset();cameraSequence=0;}mode=next;query.clear();SetWindowTextW(edit,L"");selected=scroll=0;hint();if(next==Mode::Displays){load_display_settings();refresh_displays();}displayFocus=-1;if(next==Mode::Camera)cameraPending=!camera.start(hwnd,MSG_CAMERA,cameraDevice);rebuild(false);if(IsWindowVisible(hwnd))SetFocus(edit);}
     void refresh_region(){auto current=local_currency_code();if(current!=localCurrency){localCurrency=std::move(current);rebuild();}}
     void place_palette(){
         POINT point=savedPosition;if(!positionSaved)GetCursorPos(&point);
@@ -343,20 +361,23 @@ struct App {
         // Also covers the opaque HWND fallback, whose hidden draw may be clipped.
         RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN);
     }
-    void hide(bool restoreFocus=true){stop_scroll_animation();if(scrollbarDragging){scrollbarDragging=false;ReleaseCapture();}popup=0;appIcons.cancel_pending();cameraPending=false;camera.stop();cameraBitmap.reset();cameraSequence=0;if(!IsWindowVisible(hwnd))return;ShowWindow(hwnd,SW_HIDE);SetTimer(hwnd,TIMER_TRIM_GRAPHICS,60000,nullptr);if(restoreFocus&&previous&&IsWindow(previous))SetForegroundWindow(previous);}
+    void hide(bool restoreFocus=true){KillTimer(hwnd,TIMER_DISPLAY_FADE);cancel_display_drag();displayFocus=-1;stop_scroll_animation();if(scrollbarDragging){scrollbarDragging=false;ReleaseCapture();}popup=0;appIcons.cancel_pending();cameraPending=false;camera.stop();cameraBitmap.reset();cameraSequence=0;if(!IsWindowVisible(hwnd))return;ShowWindow(hwnd,SW_HIDE);SetTimer(hwnd,TIMER_TRIM_GRAPHICS,60000,nullptr);if(restoreFocus&&previous&&IsWindow(previous))SetForegroundWindow(previous);}
     void update_query(){
         int length=GetWindowTextLengthW(edit);std::wstring latest(length+1,L'\0');
         GetWindowTextW(edit,latest.data(),length+1);latest.resize(length);
         if(latest==query)return;
-        query=std::move(latest);selected=scroll=0;gridOffset=0;popup=0;toast.clear();rebuild(false);
+        displayFocus=-1;cancel_display_drag();query=std::move(latest);if(mode!=Mode::Displays)selected=0;scroll=0;gridOffset=0;popup=0;toast.clear();rebuild(mode==Mode::Displays);
     }
 #include "results.inl"
     void move(int delta){update_query();if(rows.empty())return;selected=std::clamp(selected+delta,0,int(rows.size())-1);ensure_selection_visible();hover=-1;invalidate();}
     void activate(bool copyOnly=false){
         update_query();
+        if(mode==Mode::Displays){activate_display();return;}
         if(mode==Mode::Camera){snapshot(copyOnly);return;}
         if(rows.empty()||selected>=int(rows.size()))return;auto row=rows[selected];
         switch(row.action){
+            case Action::DisplayOpen:{auto value=row.value;set_mode(Mode::Displays);SetWindowTextW(edit,value.c_str());update_query();break;}
+            case Action::DisplayDevice:break;
             case Action::Mode:set_mode(static_cast<Mode>(row.index));break;
             case Action::Query:SetWindowTextW(edit,row.title.c_str());update_query();SetFocus(edit);break;
             case Action::RefreshRates:refresh_rates(true);rebuild();break;
@@ -390,7 +411,7 @@ struct App {
     void command(const std::wstring& id){
         if(id.starts_with(L"app:")){auto target=id.substr(4);auto it=std::find_if(apps.begin(),apps.end(),[&](auto& a){return a.target==target;});if(it!=apps.end()){auto item=*it;if(launch_app(hwnd,item))record_launch(target);}else{show(Mode::Apps,false);notify(L"This shortcut's app is no longer indexed.");}return;}
         if(id==L"clipboard.pause"){enable_history(!historyEnabled);return;}
-        Mode next=Mode::Home;if(id==L"apps.open")next=Mode::Apps;if(id.starts_with(L"converter."))next=Mode::Convert;if(id==L"emoji.open")next=Mode::Emoji;if(id==L"clipboard.open")next=Mode::Clipboard;if(id==L"camera.toggle")next=Mode::Camera;
+        Mode next=Mode::Home;if(id==L"displays.open")next=Mode::Displays;if(id==L"apps.open")next=Mode::Apps;if(id.starts_with(L"converter."))next=Mode::Convert;if(id==L"emoji.open")next=Mode::Emoji;if(id==L"clipboard.open")next=Mode::Clipboard;if(id==L"camera.toggle")next=Mode::Camera;
         converterHint=id==L"converter.currency"?L"100 usd to idr":id==L"converter.time"?L"time Jakarta · 9am Jakarta to London tomorrow":L"25 c to f · 5 ft 10 in to cm · 2 gb to mib";show(next);
     }
     void clear_history(){history.clear();historyLoaded=true;historyGeneration++;queue_history(L"History cleared.",L"Couldn't clear saved history. Try Clear again.");schedule_history_expiry();rebuild();notify(L"Clearing history…");}
@@ -439,6 +460,7 @@ LRESULT CALLBACK edit_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD
             if(wp==VK_RETURN){app->run_popup_action();return 0;}
             if(wp==VK_LEFT||wp==VK_RIGHT||wp==VK_NEXT||wp==VK_PRIOR||wp==VK_HOME||wp==VK_END)return 0;
         }
+        if(app->mode==Mode::Displays&&!app->popup&&app->display_key(wp,ctrl,(GetKeyState(VK_SHIFT)&0x8000)!=0))return 0;
         if(wp==VK_DOWN){if(app->emoji_view())app->move_grid_vertical(1);else app->move(1);return 0;}
         if(wp==VK_UP){if(app->emoji_view())app->move_grid_vertical(-1);else app->move(-1);return 0;}
         if(app->emoji_view()&&!ctrl&&(wp==VK_LEFT||wp==VK_RIGHT)){app->move(wp==VK_LEFT?-1:1);return 0;}
@@ -477,8 +499,10 @@ LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         case WM_DWMCOLORIZATIONCOLORCHANGED:app->invalidate();return 0;
         case WM_COMMAND:if(LOWORD(wp)==ID_QUERY&&HIWORD(wp)==EN_CHANGE&&!app->queryPending){app->queryPending=PostMessageW(hwnd,MSG_QUERY,0,0)!=0;}return 0;
         case MSG_QUERY:app->queryPending=false;app->update_query();return 0;
+        case MSG_DISPLAYS:app->accept_displays();return 0;
         case MSG_ICONS:if(IsWindowVisible(hwnd))app->invalidate();return 0;
         case WM_TIMER:
+            if(wp==TIMER_DISPLAY_FADE){KillTimer(hwnd,TIMER_DISPLAY_FADE);app->invalidate();return 0;}
             if(wp==TIMER_SCROLL){app->animate_scroll();return 0;}
             if(wp==TIMER_HISTORY_EXPIRY){if(app->expire_history()&&app->resultMode==Mode::Clipboard)app->rebuild();}
             if(wp==TIMER_TOAST){KillTimer(hwnd,TIMER_TOAST);app->toast.clear();app->invalidate();}
@@ -503,17 +527,17 @@ LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         case WM_ENTERSIZEMOVE:app->popup=0;app->hover=-1;app->invalidate();return 0;
         case WM_EXITSIZEMOVE:app->remember_position();if(GetForegroundWindow()==hwnd)SetFocus(app->edit);return 0;
         case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:app->click_palette(GET_X_LPARAM(lp)/app->scale,GET_Y_LPARAM(lp)/app->scale,msg==WM_LBUTTONDBLCLK);return 0;
-        case WM_LBUTTONUP:if(app->scrollbarDragging){app->scrollbarDragging=false;ReleaseCapture();app->invalidate();}return 0;
-        case WM_CAPTURECHANGED:app->scrollbarDragging=false;app->invalidate();return 0;
-        case WM_MOUSEMOVE:{if(app->scrollbarDragging){app->drag_scrollbar(GET_Y_LPARAM(lp)/app->scale);return 0;}TRACKMOUSEEVENT tracking{sizeof(tracking),TME_LEAVE,hwnd,0};TrackMouseEvent(&tracking);float x=GET_X_LPARAM(lp)/app->scale,y=GET_Y_LPARAM(lp)/app->scale;if(app->popup){auto r=app->popup_bounds();float top=app->popup_items_top();if(x>=r.left&&x<r.right&&y>=top&&y<top+float(app->popupActions.size())*32){int selected=int((y-top)/32);if(selected!=app->popupSelected){app->popupSelected=selected;app->invalidate();}}return 0;}int h=app->row_at(x,y);if(h!=app->hover){app->hover=h;app->invalidate();}return 0;}
+        case WM_LBUTTONUP:if(app->displayDrag>=0){app->drag_display(GET_X_LPARAM(lp)/app->scale);app->finish_display_drag();return 0;}if(app->scrollbarDragging){app->scrollbarDragging=false;ReleaseCapture();app->invalidate();}return 0;
+        case WM_CAPTURECHANGED:if(app->displayDrag>=0){app->displayMotion[app->displayDrag]={};app->displayDrag=-1;}app->scrollbarDragging=false;app->invalidate();return 0;
+        case WM_MOUSEMOVE:{if(app->displayDrag>=0){app->drag_display(GET_X_LPARAM(lp)/app->scale);return 0;}if(app->scrollbarDragging){app->drag_scrollbar(GET_Y_LPARAM(lp)/app->scale);return 0;}TRACKMOUSEEVENT tracking{sizeof(tracking),TME_LEAVE,hwnd,0};TrackMouseEvent(&tracking);float x=GET_X_LPARAM(lp)/app->scale,y=GET_Y_LPARAM(lp)/app->scale;if(app->popup){auto r=app->popup_bounds();float top=app->popup_items_top();if(x>=r.left&&x<r.right&&y>=top&&y<top+float(app->popupActions.size())*32){int selected=int((y-top)/32);if(selected!=app->popupSelected){app->popupSelected=selected;app->invalidate();}}return 0;}int h=app->row_at(x,y);if(h!=app->hover){app->hover=h;app->invalidate();}return 0;}
         case WM_MOUSELEAVE:app->hover=-1;app->invalidate();return 0;
         case WM_MOUSEWHEEL:app->wheel(GET_WHEEL_DELTA_WPARAM(wp));return 0;
         case WM_DPICHANGED:{auto* r=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);app->layout();app->invalidate();return 0;}
-        case WM_DISPLAYCHANGE:app->tray(true);app->invalidate();return 0; // Restore/clamp on the next show, without visible intermediate moves.
+        case WM_DEVICECHANGE:case WM_DISPLAYCHANGE:app->displays.invalidate();if(app->mode==Mode::Displays&&IsWindowVisible(hwnd))app->refresh_displays();app->tray(true);app->invalidate();return 0; // Restore/clamp on the next show, without visible intermediate moves.
         case WM_SIZE:if(app->target){if(!app->surface.resize(LOWORD(lp),HIWORD(lp)))app->release_graphics();app->invalidate();}return 0;
         case WM_ACTIVATEAPP:if(!wp&&!app->inspectWindow&&IsWindowVisible(hwnd))app->hide(false);return 0;
         case WM_TIMECHANGE:if(app->expire_history()&&app->resultMode==Mode::Clipboard)app->rebuild();return 0;
-        case WM_POWERBROADCAST:if(wp==PBT_APMSUSPEND){app->cameraPending=false;app->camera.stop();}else if(wp==PBT_APMRESUMEAUTOMATIC){if(app->expire_history()&&app->resultMode==Mode::Clipboard)app->rebuild();}return TRUE;
+        case WM_POWERBROADCAST:if(wp==PBT_APMSUSPEND){app->displays.invalidate();app->cameraPending=false;app->camera.stop();}else if(wp==PBT_APMRESUMEAUTOMATIC){if(app->mode==Mode::Displays&&IsWindowVisible(hwnd))app->refresh_displays();if(app->expire_history()&&app->resultMode==Mode::Clipboard)app->rebuild();}return TRUE;
         case WM_WTSSESSION_CHANGE:if(wp==WTS_SESSION_LOCK){app->cameraPending=false;app->camera.stop();}return 0;
         case WM_CLOSE:if(app->keepRunning)app->hide();else DestroyWindow(hwnd);return 0;
         case WM_DESTROY:{app->exiting=true;app->camera.stop();RemoveClipboardFormatListener(hwnd);WTSUnRegisterSessionNotification(hwnd);NOTIFYICONDATAW d{sizeof(d)};d.hWnd=hwnd;d.uID=1;Shell_NotifyIconW(NIM_DELETE,&d);for(auto& [id,command]:app->hotkeys)UnregisterHotKey(hwnd,id);PostQuitMessage(0);return 0;}

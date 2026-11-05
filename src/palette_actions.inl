@@ -31,6 +31,7 @@ void open_actions() {
     update_query();if(popup==1){popup=0;invalidate();return;}
     popup=1;popupSelected=0;popupActions.clear();
     auto primary=primary_label();if(!primary.empty())popupActions.push_back({primary,L"Enter",0});
+    if(mode==Mode::Displays){popupActions.push_back({L"Retry detection",L"Ctrl R",20});popupActions.push_back({L"Undo adjustment",L"Ctrl Z",21});popupActions.push_back({L"Rename selected display",L"",22});popupActions.push_back({L"Save desk preset",L"",23});popupActions.push_back({L"Audio output…",L"",24});popupActions.push_back({L"Identify display",L"",25});}
     if(mode==Mode::Camera){popupActions.push_back({L"Copy Snapshot",L"Ctrl ↵",1});popupActions.push_back({mirrored?L"Turn Mirroring Off":L"Turn Mirroring On",L"",4});popupActions.push_back({L"Next Camera",L"",5});}
     else if((emoji_view()||clipboard_view())&&!primary.empty())popupActions.push_back({L"Copy",L"Ctrl ↵",1});
     if(clipboard_view()&&selected_history())popupActions.push_back({L"Delete Entry",L"",2});
@@ -50,6 +51,8 @@ void open_clipboard_filter() {
 void run_popup_action() {
     if(!popup||popupSelected<0||popupSelected>=int(popupActions.size()))return;
     int command=popupActions[popupSelected].command;popup=0;invalidate();
+    if(command>=300){choose_display_audio(command-300);return;}
+    if(command>=20&&command<=25){display_action(command);return;}
     if(command>=200&&command<=202){clipboardFilter=command-200;selected=scroll=0;rebuild(false);return;}
     if(command>=100){emojiCategory=command-101;selected=scroll=0;gridOffset=0;rebuild(false);return;}
     if(command==0){activate();return;}if(command==1){activate(true);return;}
@@ -61,6 +64,8 @@ void run_popup_action() {
 }
 void go_back() {
     if(popup){popup=0;invalidate();return;}
+    if(displayDrag>=0){cancel_display_drag();return;}
+    if(displayFocus>=0){displayFocus=-1;invalidate();return;}
     if(mode!=Mode::Home)set_mode(Mode::Home);else hide();
 }
 bool draggable_at(float x,float y) const {
@@ -74,7 +79,7 @@ bool draggable_at(float x,float y) const {
         return true;
     }
     if(y>=FOOTER_TOP)return x<435;
-    if(mode==Mode::Camera||emoji_view()||(clipboard_view()&&x>=283))return false;
+    if(mode==Mode::Displays||mode==Mode::Camera||emoji_view()||(clipboard_view()&&x>=283))return false;
     return row_at(x,y)<0;
 }
 void click_palette(float x,float y,bool doubleClick=false) {
@@ -83,10 +88,12 @@ void click_palette(float x,float y,bool doubleClick=false) {
     if(begin_scrollbar(x,y))return;
     if(y<65){if(x<42&&mode!=Mode::Home)go_back();else if(x>=537&&clipboard_view())open_clipboard_filter();else if(x>=537&&emoji_view())open_categories();else if(x>=700&&!clipboard_view())open_settings();return;}
     if(y>=FOOTER_TOP){if(x>=637)open_actions();else if(x>=435&&!primary_label().empty())activate();return;}
+    if(mode==Mode::Displays&&x>=250){click_display(x,y);return;}
     if(mode==Mode::Camera){if(y>=375&&y<=407){int button=int((x-16)/182);if(x>=16&&button>=0&&button<4)camera_click(button);}return;}
     int index=row_at(x,y);if(index<0)return;selected=index;hover=-1;invalidate();
     // The clipboard list selects the preview; Enter, double-click or the footer pastes.
-    if(!clipboard_view()||doubleClick)activate();
+    displayFocus=-1;
+    if(mode!=Mode::Displays&&(!clipboard_view()||doubleClick))activate();
 }
 void move_grid_vertical(int direction) {
     update_query();if(grid.empty())return;

@@ -53,6 +53,11 @@ static const IconData iconData[] = {
         {Shape::Path, "M9 10 4 15 9 20", {}},
         {Shape::Path, "M20 4v7a4 4 0 0 1-4 4H4", {}},
     }},
+    {"monitor", {
+        {Shape::Rect, "", {2,3,20,14,2}},
+        {Shape::Path, "M8 21 L16 21", {}},
+        {Shape::Path, "M12 17 L12 21", {}},
+    }},
     {"refresh-cw", {
         {Shape::Path, "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8", {}},
         {Shape::Path, "M21 3v5h-5", {}},
@@ -74,5 +79,10 @@ static const IconData iconData[] = {
         {Shape::Path, "M8 14s1.5 2 4 2 4-2 4-2", {}},
         {Shape::Path, "M9 9 L9.01 9", {}},
         {Shape::Path, "M15 9 L15.01 9", {}},
+    }},
+    {"volume-2", {
+        {Shape::Path, "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z", {}},
+        {Shape::Path, "M16 9a5 5 0 0 1 0 6", {}},
+        {Shape::Path, "M19.364 18.364a9 9 0 0 0 0-12.728", {}},
     }},
 };

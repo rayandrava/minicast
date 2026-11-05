@@ -1,0 +1,94 @@
+#include "display_query.hpp"
+#include "display_motion.hpp"
+#include "display_control.hpp"
+#include "display_pairing.hpp"
+#include <iostream>
+using namespace mini;
+int main(){
+    int checks=0,failures=0;auto check=[&](bool ok,const char* message){++checks;if(!ok){++failures;std::cerr<<message<<'\n';}};
+    auto panel=display_instance_key(LR"(\\?\DISPLAY#LEN403D#5&282d5d01&0&UID256#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7})");
+    check(panel==display_instance_key(LR"(DISPLAY\LEN403D\5&282d5d01&0&UID256_0)",true),"interface path matches WMI built-in instance");
+    check(panel!=display_instance_key(LR"(DISPLAY\LEN403D\5&282d5d01&0&UID257_0)",true),"same model on different connector is not confused");
+    check(display_instance_key(LR"(DISPLAY\ABC123\serial_name)",true)==LR"(display\abc123\serial_name)","non-numeric instance suffix is preserved");
+    check(display_instance_key(LR"(DISPLAY\ABC123\serial_12)",true)==LR"(display\abc123\serial)","numeric WMI suffix is normalized");
+    check(display_instance_key(L"").empty(),"empty identifier does not invent a match");
+    auto q=parse_display_query(L"brightness Dell UltraSharp 60%");
+    check(q&&q->target==L"Dell UltraSharp"&&q->value==60&&!q->relative&&!q->volume,"multiword target and percent");
+    q=parse_display_query(L"volume left -10");check(q&&q->volume&&q->relative&&q->value==-10&&q->target==L"left","relative volume");
+    q=parse_display_query(L"  BRIGHTNESS   all  +5  ");check(q&&q->relative&&q->value==5&&q->target==L"all","case and whitespace");
+    q=parse_display_query(L"dim 0");check(q&&q->target.empty()&&q->value==0,"zero and selected target");
+    for(auto input:{L"brightness",L"brightness all",L"brightness all 101",L"volume -101",L"volume 0.5",L"volume +",L"volume %",L"volume 50 extra",L"brightness NaN",L"brightness 99999999999999",L"brightness 12x",L"brightness --2",L"notepad 30"})check(!parse_display_query(input),"reject malformed or unrelated commands");
+    check(display_percent(40,20,220)==10,"nonzero hardware minimum");
+    check(display_percent(0,20,220)==0,"clamp below minimum");
+    check(display_percent(300,20,220)==100,"clamp above maximum");
+    check(display_percent(0,0,0)==-1,"invalid capability range");
+    check(display_percent(2,5,1)==-1,"inverted capability range");
+    check(display_raw(50,20,220)==120,"translate percentage to physical range");
+    check(display_raw(-5,20,220)==20&&display_raw(105,20,220)==220,"bound hardware writes");
+    check(display_raw(100,0,0xffffffffu)==0xffffffffu,"avoid range multiplication overflow");
+    check(display_slider_value(282,282,434)==0&&display_slider_value(716,282,434)==100,"slider endpoints");
+    check(display_slider_value(499,282,434)==50,"slider midpoint");
+    check(display_slider_value(-100,282,434)==0&&display_slider_value(900,282,434)==100,"capture outside track is bounded");
+    std::vector<DisplayDevice> devices(2);devices[0].id=L"monitor";devices[0].brightness=68;devices[0].volume=42;devices[1].id=L"audio";devices[1].volume=20;
+    overlay_display_writes(devices,{{L"monitor",false,80}});
+    check(devices[0].brightness==80,"release retains requested brightness before readback");
+    check(devices[0].volume==42&&devices[1].volume==20,"pending brightness does not alter other controls");
+    devices[0].brightness=75; // Older hardware completion arrives with a newer write queued.
+    overlay_display_writes(devices,{{L"monitor",false,90},{L"audio",true,35}});
+    check(devices[0].brightness==90&&devices[1].volume==35,"newer queued requests win over older hardware snapshots");
+    devices[0].brightness=89;overlay_display_writes(devices,{});
+    check(devices[0].brightness==89,"completed writes expose actual hardware value");
+    devices[0].brightness=-1;overlay_display_writes(devices,{});
+    check(devices[0].brightness==-1,"failed readback stays unavailable rather than showing false success");
+    overlay_display_writes(devices,{{L"disconnected",false,50}});
+    check(devices.size()==2&&devices[0].brightness==-1,"disconnected target does not leak into another monitor");
+    check(display_text_opacity(40,20,80)==0,"text yields when handle is underneath");
+    check(display_text_opacity(8,20,80)==.5f,"text fades gradually before overlap");
+    check(display_text_opacity(-4,20,80)==1&&display_text_opacity(104,20,80)==1,"text remains opaque away from handle");
+    check(display_text_opacity(92,20,80)==.5f,"fade is symmetric on either side");
+    DisplayMotion fast;fast.begin(30);fast.sample(39,.016f);fast.step(.016f);
+    check(fast.anchor==-1&&fast.value()==39,"fast crossing does not snap");
+    check(std::abs(fast.visual()-39)<.001f,"fast travel tracks pointer without spring lag");
+    check(fast.release()==39,"fast release keeps precise value instead of snapping");
+    DisplayMotion slow;slow.begin(38.5f);slow.sample(39,.1f);
+    for(int i=0;i<8;++i)slow.step(.016f);
+    check(slow.anchor==40&&slow.value()==40,"slow deliberate movement near tick engages snapping");
+    slow.sample(40.4f,.15f);slow.step(.016f);
+    check(slow.anchor==40,"small slow movements stay attached");
+    slow.sample(41.5f,.005f);slow.step(.016f);
+    check(slow.anchor==-1,"fast pull breaks out even inside magnetic radius");
+    DisplayMotion pause;pause.begin(20);pause.sample(59,.02f);
+    for(int i=0;i<50;++i)pause.step(.016f);
+    check(pause.anchor==60,"intentional pause near a tick can settle into it");
+    DisplayMotion away;away.begin(53);
+    for(int i=0;i<50;++i)away.step(.016f);
+    check(away.anchor==-1&&away.release()==53,"pausing away from a tick preserves precision");
+    DisplayMotion shortPause;shortPause.begin(39);shortPause.step(.04f);
+    check(shortPause.anchor==-1&&shortPause.release()==39,"brief click or pause does not force a snap");
+    DisplayMotion edge;edge.begin(100);edge.sample(130,.1f);edge.step(.1f);
+    check(edge.value()==100&&edge.visual()<=100&&edge.edge.value>0,"edge resistance never exceeds real limits");
+    check(edge.release()==100,"release commits exact bounded value");
+    for(int i=0;i<100;++i)edge.step(.016f);
+    check(!edge.animating()&&edge.visual()==100,"release animation settles and stops");
+    DisplaySpring one,two;one.step(1,.032f);two.step(1,.016f);two.step(1,.016f);
+    check(std::abs(one.value-two.value)<.0001f,"spring response is independent of frame subdivision");
+    DisplayMotion cancel;cancel.begin(39);cancel.step(.1f);cancel={};
+    check(!cancel.valid&&!cancel.animating(),"cancel clears both gesture and animation");
+    std::vector<DisplayDevice> desk(5);
+    desk[0].id=L"laptop";desk[0].connection=L"Built-in display";
+    desk[1].id=L"speakers";desk[1].audio=true;desk[1].builtinSpeakers=true;desk[1].volume=61;
+    desk[2].id=L"screen";desk[2].name=L"L32p-30";
+    desk[3].id=L"hdmi";desk[3].name=L"1 - L32p-30 (AMD Audio)";desk[3].audio=true;desk[3].displayAudioOutput=true;desk[3].volume=80;
+    desk[4].id=L"headphones";desk[4].audio=true;desk[4].volume=20;
+    auto pairs=display_audio_pairs(desk,{});
+    check(pairs.size()==2&&pairs[L"laptop"]==L"speakers"&&pairs[L"screen"]==L"hdmi","onboard and unique monitor audio form separate pairs");
+    pairs=display_audio_pairs(desk,{{L"laptop",L"-"}});
+    check(!pairs.contains(L"laptop"),"explicit separation disables automatic pairing");
+    pairs=display_audio_pairs(desk,{{L"screen",L"speakers"}});
+    check(pairs[L"screen"]==L"speakers"&&!pairs.contains(L"laptop"),"manual pairing wins and an output has one owner");
+    desk.push_back(desk[2]);desk.back().id=L"screen2";
+    check(!display_audio_pairs(desk,{}).contains(L"screen"),"duplicate monitor models require explicit pairing");
+    desk.pop_back();desk[1].builtinSpeakers=false;
+    check(!display_audio_pairs(desk,{}).contains(L"laptop"),"unknown or USB speakers are not assumed to belong to laptop");
+    std::cout<<checks<<" display control checks, "<<failures<<" failures\n";return failures?1:0;
+}
