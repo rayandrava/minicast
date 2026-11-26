@@ -20,6 +20,19 @@ Overflowing result lists and the emoji grid have draggable scrollbars and smooth
 
 The palette follows your Windows app theme. It can run from the tray, start at sign-in, and be dragged around the screen. The double-crescent logo and the application are original project assets. Raycast and Tinycast inspired the interaction; this project is independent and unaffiliated with either.
 
+## See Minicast in use
+
+[Watch the Windows launcher recording](https://github.com/rayandrava/minicast/blob/main/docs/media/launcher-recording.mp4).
+
+<details>
+<summary>Unit and currency conversion screenshots</summary>
+
+![Minicast converts 95 degrees Fahrenheit to Celsius](https://raw.githubusercontent.com/rayandrava/minicast/main/docs/media/unit-conversion.png)
+
+![Minicast converts Japanese yen to Indonesian rupiah](https://raw.githubusercontent.com/rayandrava/minicast/main/docs/media/currency-conversion.png)
+
+</details>
+
 ## Run
 
 When a release is available, download its Windows x64 ZIP from [Releases](https://github.com/rayandrava/minicast/releases), extract it to a permanent folder, and open `Minicast.exe`. Keep the license files with it. No installer, terminal, administrator access or development runtime is required. Until then, use the build instructions below.
