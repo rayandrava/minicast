@@ -32,9 +32,9 @@ Press **Ctrl+Alt+F7** to decrease brightness or **Ctrl+Alt+F8** to increase it b
 
 Click or drag the slider in the toast to adjust brightness with the mouse. The toast stays open while you hover or drag, and the change applies when you release the mouse.
 
-![Display Control with brightness and volume sliders, and the brightness shortcut toast](docs/media/display-control.png)
+![Display Control with brightness and volume sliders, and the brightness shortcut toast](https://raw.githubusercontent.com/rayandrava/minicast/main/docs/media/display-control.png)
 
-[Watch the 8-second brightness demo](docs/media/brightness-demo.mp4). The demo uses sample display values.
+[Watch the 8-second brightness demo](https://github.com/rayandrava/minicast/blob/main/docs/media/brightness-demo.mp4). The demo uses sample display values.
 
 | Type | Result |
 | --- | --- |
