@@ -115,4 +115,44 @@ HRESULT NativeSurface::present(){
     }
     return hr;
 }
+
+void LayeredSurface::reset(){
+    render.reset();
+    if(previous)SelectObject(dc,previous);
+    if(bitmap)DeleteObject(bitmap);
+    if(dc)DeleteDC(dc);
+    previous=nullptr;bitmap=nullptr;dc=nullptr;size={};
+}
+ID2D1RenderTarget* LayeredSurface::prepare(ID2D1Factory* factory,LONG width,LONG height){
+    if(render&&size.cx==width&&size.cy==height)return render.p;
+    reset();
+    if(width<=0||height<=0)return nullptr;
+    dc=CreateCompatibleDC(nullptr);
+    if(!dc)return nullptr;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize=sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth=width;
+    info.bmiHeader.biHeight=-height;
+    info.bmiHeader.biPlanes=1;
+    info.bmiHeader.biBitCount=32;
+    void* pixels=nullptr;
+    bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
+    if(bitmap)previous=SelectObject(dc,bitmap);
+    if(!previous){reset();return nullptr;}
+    auto props=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
+    RECT bounds{0,0,width,height};
+    if(FAILED(factory->CreateDCRenderTarget(&props,render.put()))||FAILED(render->BindDC(dc,&bounds))){
+        reset();return nullptr;
+    }
+    render->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    size={width,height};
+    return render.p;
+}
+bool LayeredSurface::present(HWND hwnd) const{
+    POINT source{};
+    SIZE dimensions=size;
+    BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+    return UpdateLayeredWindow(hwnd,nullptr,nullptr,&dimensions,dc,&source,0,&blend,ULW_ALPHA)!=FALSE;
+}
 }

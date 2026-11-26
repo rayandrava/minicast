@@ -54,24 +54,30 @@ struct Backend {
         if(FAILED(wmi->ExecQuery(Bstr(L"WQL"),Bstr(L"SELECT * FROM WmiMonitorBrightness"),WBEM_FLAG_FORWARD_ONLY|WBEM_FLAG_RETURN_IMMEDIATELY,nullptr,objects.put())))return result;
         for(int n=0;n<32;++n){Com<IWbemClassObject> object;ULONG count=0;if(objects->Next(1500,1,object.put(),&count)!=S_OK||!count)break;
             auto instance=property(object.p,L"InstanceName");int value=number(object.p,L"CurrentBrightness");
-            if(!instance.empty()&&value>=0&&value<=100)result[lower(instance)]={instance,value};
+            if(!instance.empty()&&value>=0&&value<=100&&number(object.p,L"Active")!=0)result[lower(instance)]={instance,value};
         }
         // Query method object paths rather than constructing WMI-escaped strings.
         if(FAILED(wmi->ExecQuery(Bstr(L"WQL"),Bstr(L"SELECT * FROM WmiMonitorBrightnessMethods"),WBEM_FLAG_FORWARD_ONLY|WBEM_FLAG_RETURN_IMMEDIATELY,nullptr,objects.put())))return {};
         std::map<std::wstring,std::pair<std::wstring,int>> methods;
         for(int n=0;n<32;++n){Com<IWbemClassObject> object;ULONG count=0;if(objects->Next(1500,1,object.put(),&count)!=S_OK||!count)break;
             auto found=result.find(lower(property(object.p,L"InstanceName")));
-            if(found!=result.end())methods[found->first]={property(object.p,L"__PATH"),found->second.second};
+            auto path=property(object.p,L"__PATH");
+            if(found!=result.end()&&!path.empty()&&number(object.p,L"Active")!=0)
+                methods[found->first]={std::move(path),found->second.second};
         }return methods;
     }
     void discover() {
         clear();auto integrated=built_in();
         std::map<std::wstring,std::pair<std::wstring,std::wstring>> names;
         std::map<std::wstring,bool> internal;
-        UINT32 pathCount=0,modeCount=0;
-        if(GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS,&pathCount,&modeCount)==ERROR_SUCCESS&&pathCount<128&&modeCount<256){
+        // Windows can change projection mode between sizing and reading the paths.
+        for(int attempt=0;attempt<3;++attempt){
+            UINT32 pathCount=0,modeCount=0;
+            if(GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS,&pathCount,&modeCount)!=ERROR_SUCCESS||!pathCount||pathCount>=128||modeCount>=256)break;
             std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
-            if(QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS,&pathCount,paths.data(),&modeCount,modes.data(),nullptr)==ERROR_SUCCESS){
+            auto status=QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS,&pathCount,paths.data(),&modeCount,modes.data(),nullptr);
+            if(status==ERROR_INSUFFICIENT_BUFFER)continue;
+            if(status==ERROR_SUCCESS){
                 for(UINT32 i=0;i<pathCount;++i){auto& p=paths[i];DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};source.header={DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,sizeof(source),p.sourceInfo.adapterId,p.sourceInfo.id};
                     DISPLAYCONFIG_TARGET_DEVICE_NAME target{};target.header={DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,sizeof(target),p.targetInfo.adapterId,p.targetInfo.id};
                     if(DisplayConfigGetDeviceInfo(&source.header)==ERROR_SUCCESS&&DisplayConfigGetDeviceInfo(&target.header)==ERROR_SUCCESS)
@@ -79,12 +85,22 @@ struct Backend {
                         auto technology=p.targetInfo.outputTechnology;internal[source.viewGdiDeviceName]=technology==DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL||technology==DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED||technology==DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED;}
                 }
             }
+            break;
         }
         std::vector<HMONITOR> monitors;
         EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR monitor,HDC,LPRECT,LPARAM data)->BOOL{auto& list=*reinterpret_cast<std::vector<HMONITOR>*>(data);if(list.size()<32)list.push_back(monitor);return TRUE;},reinterpret_cast<LPARAM>(&monitors));
         for(auto monitor:monitors){
             MONITORINFOEXW info{};info.cbSize=sizeof(info);if(!GetMonitorInfoW(monitor,&info))continue;
             DISPLAY_DEVICEW dd{};dd.cb=sizeof(dd);EnumDisplayDevicesW(info.szDevice,0,&dd,0);
+            std::wstring interfaceKey;
+            for(DWORD index=0;index<16;++index){
+                DISPLAY_DEVICEW device{};device.cb=sizeof(device);
+                if(!EnumDisplayDevicesW(info.szDevice,index,&device,EDD_GET_DEVICE_INTERFACE_NAME))break;
+                if((device.StateFlags&DISPLAY_DEVICE_ACTIVE)&&*device.DeviceID){
+                    interfaceKey=display_instance_key(device.DeviceID);
+                    break;
+                }
+            }
             DWORD count=0;std::vector<PHYSICAL_MONITOR> physical;
             if(GetNumberOfPhysicalMonitorsFromHMONITOR(monitor,&count)&&count>0&&count<=16){physical.resize(count);if(!GetPhysicalMonitorsFromHMONITOR(monitor,count,physical.data()))physical.clear();}
             size_t total=std::max<size_t>(1,physical.size());
@@ -102,16 +118,20 @@ struct Backend {
                 e.device.connection=builtIn?L"Built-in display":e.device.primary?L"Primary display":L"External display";
                 e.device.brightnessStatus=builtIn?L"Windows brightness control unavailable":L"Unavailable · check DDC/CI in the monitor menu";
                 e.device.volumeStatus=builtIn?L"Use the Windows speaker output":L"Monitor speaker control unavailable";
-                for(const auto& [instance,method]:integrated){auto id=display_instance_key(name!=names.end()?name->second.second:dd.DeviceID);
-                    if(!id.empty()&&display_instance_key(instance,true)==id){e.wmiPath=method.first;e.device.brightness=method.second;e.device.connection=L"Built-in display";e.device.brightnessStatus=L"Built-in brightness";break;}
+                auto pathKey=display_instance_key(name!=names.end()?name->second.second:L"");
+                // The legacy DeviceID often identifies only a model. The GDI
+                // interface path can still identify the instance if CCD cannot.
+                if(i==0)for(const auto& [instance,method]:integrated){
+                    if(!display_instance_matches(instance,pathKey,interfaceKey))continue;
+                    e.wmiPath=method.first;e.device.brightness=method.second;e.device.connection=L"Built-in display";e.device.brightnessStatus=L"Built-in brightness";break;
                 }
-                if(e.physical&&!builtIn){DWORD value=0;
+                if(e.physical){DWORD value=0;
                     if(e.wmiPath.empty()){
                         if(GetMonitorBrightness(e.physical,&e.low,&value,&e.high)&&e.high>e.low)e.device.brightness=display_percent(value,e.low,e.high);
                         else if(GetVCPFeatureAndVCPFeatureReply(e.physical,0x10,nullptr,&value,&e.high)&&e.high>0){e.low=0;e.vcpBrightness=true;e.device.brightness=display_percent(value,0,e.high);}
                         if(e.device.brightness>=0)e.device.brightnessStatus=L"Hardware brightness · DDC/CI";
                     }
-                    if(GetVCPFeatureAndVCPFeatureReply(e.physical,0x62,nullptr,&value,&e.volumeHigh)&&e.volumeHigh>0&&value<=e.volumeHigh){e.device.volume=display_percent(value,0,e.volumeHigh);e.device.volumeStatus=L"Monitor speakers · DDC/CI";}
+                    if(!builtIn&&e.wmiPath.empty()&&GetVCPFeatureAndVCPFeatureReply(e.physical,0x62,nullptr,&value,&e.volumeHigh)&&e.volumeHigh>0&&value<=e.volumeHigh){e.device.volume=display_percent(value,0,e.volumeHigh);e.device.volumeStatus=L"Monitor speakers · DDC/CI";}
                 }endpoints.push_back(std::move(e));
             }
         }
@@ -182,7 +202,7 @@ struct DisplayControl::State {
 DisplayControl::DisplayControl():state(std::make_shared<State>()){}
 DisplayControl::~DisplayControl(){std::lock_guard lock(state->mutex);state->stop=true;state->window=nullptr;state->pending.clear();state->wake.notify_one();}
 DisplaySnapshot DisplayControl::snapshot() const {std::lock_guard lock(state->mutex);return state->snapshot;}
-void DisplayControl::invalidate(){std::lock_guard lock(state->mutex);++state->snapshot.generation;state->pending.clear();state->snapshot.devices.clear();state->snapshot.feedback.clear();}
+void DisplayControl::invalidate(){std::lock_guard lock(state->mutex);++state->snapshot.generation;state->refresh=false;state->pending.clear();state->snapshot.devices.clear();state->snapshot.feedback.clear();state->snapshot.busy=false;}
 void DisplayControl::refresh(HWND window,UINT message) {
     std::lock_guard lock(state->mutex);state->window=window;state->message=message;
     ++state->snapshot.generation;state->snapshot.busy=true;state->snapshot.devices.clear();state->snapshot.feedback.clear();state->pending.clear();state->refresh=true;

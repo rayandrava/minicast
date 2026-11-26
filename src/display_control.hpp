@@ -18,6 +18,11 @@ struct DisplaySnapshot {
     std::wstring feedback;
 };
 struct DisplayWrite {std::wstring id; bool volume=false; int value=0;};
+inline const DisplayDevice* display_brightness_at(const std::vector<DisplayDevice>& devices,const RECT& bounds) {
+    for(const auto& device:devices)
+        if(!device.audio&&device.brightness>=0&&EqualRect(&device.bounds,&bounds))return &device;
+    return nullptr;
+}
 // Keep requested values visible until their worker batch completes. A newer
 // queued request must also win over the readback of an older in-flight write.
 inline void overlay_display_writes(std::vector<DisplayDevice>& devices,const std::vector<DisplayWrite>& writes) {

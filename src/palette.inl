@@ -7,18 +7,27 @@ D2D1_COLOR_F rule() { return light?color(0,0,0,.12f):color(255,255,255,.10f); }
 D2D1_COLOR_F selection() { return light?color(30,36,45,.09f):color(255,255,255,.105f); }
 D2D1_COLOR_F tile_fill() { return light?color(60,72,92,.065f):color(255,255,255,.045f); }
 COLORREF edit_background() { return palette_background(light); }
+void paint_palette_background(PalettePaint paint,bool acrylic,float width,float height,float radius=8) {
+    auto tint=palette_background(light);
+    rect(paint,0,0,width,height,color(GetRValue(tint),GetGValue(tint),GetBValue(tint),acrylic?(light?.72f:.70f):1.f),radius);
+}
 void refresh_theme(bool force=false) {
+    animateDisplayIcons=display_icons_animate();
     bool current=system_uses_light_theme();if(!force&&light==current)return;light=current;
     if(editBrush)DeleteObject(editBrush);editBrush=CreateSolidBrush(edit_background());
     if(edit)set_search_input_theme(edit,light);
     surface.set_theme(hwnd,light);if(settings)settings_theme();
+    if(brightnessToast&&IsWindowVisible(brightnessToast))InvalidateRect(brightnessToast,nullptr,FALSE);
     if(edit)InvalidateRect(edit,nullptr,TRUE);invalidate();
 }
 void outline(float x,float y,float w,float h,D2D1_COLOR_F tint,float radius=4,float stroke=1) {
     brush->SetColor(tint);target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x,y,x+w,y+h),radius,radius),brush.p,stroke);
 }
+void aligned(PalettePaint paint,const std::wstring& value,float x,float y,float w,float h,IDWriteTextFormat* font,D2D1_COLOR_F tint,DWRITE_TEXT_ALIGNMENT alignment) {
+    font->SetTextAlignment(alignment);text(paint,value,x,y,w,h,font,tint);font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+}
 void aligned(const std::wstring& value,float x,float y,float w,float h,IDWriteTextFormat* font,D2D1_COLOR_F tint,DWRITE_TEXT_ALIGNMENT alignment) {
-    font->SetTextAlignment(alignment);text(value,x,y,w,h,font,tint);font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    aligned({target.p,brush.p},value,x,y,w,h,font,tint,alignment);
 }
 void keycap(const std::wstring& label,float x,float y,float width) {
     outline(x,y,width,18,rule(),3);
@@ -383,13 +392,12 @@ void paint_footer() {
 }
 bool render_frame() {
     if(!init_graphics())return false;
-    target->BeginDraw();target->SetTransform(D2D1::Matrix3x2F::Scale(scale,scale));target->Clear(color(0,0,0,0));
+    target->BeginDraw();target->SetTransform(D2D1::Matrix3x2F::Scale(scale,scale));
     // DWM supplies live blur and noise. A denser, brighter neutral tint gives
     // the Start-menu-like opacity requested without introducing separate
     // header/body sheets, extra blur passes or a different fallback color.
-    COLORREF tint=palette_background(light);
-    float opacity=surface.acrylic?(light?.72f:.70f):1.f;
-    rect(0,0,750,475,color(GetRValue(tint),GetGValue(tint),GetBValue(tint),opacity),8);
+    target->Clear(color(0,0,0,0));
+    paint_palette_background({target.p,brush.p},surface.acrylic,PALETTE_WIDTH,PALETTE_HEIGHT);
     paint_header();
     if(mode==Mode::Displays)paint_displays();else if(mode==Mode::Camera)paint_camera();else if(emoji_view())paint_emoji();else if(clipboard_view())paint_clipboard();else if(conversionCard)paint_conversion();else paint_list();
     if(rows.empty()&&mode!=Mode::Displays&&mode!=Mode::Camera&&!clipboard_view())aligned(indexing&&apps.empty()?L"Finding apps…":L"No Results",175,225,400,29,body.p,muted(),DWRITE_TEXT_ALIGNMENT_CENTER);

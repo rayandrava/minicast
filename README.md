@@ -28,6 +28,14 @@ The first normal launch enables **Start with Windows**, as shown in Settings. Yo
 
 Default launcher shortcut: **Ctrl+Alt+Space**. Open Settings with the slider icon, `settings`, or **Ctrl+,**. Edit shortcuts directly in the list: click a shortcut, press the new combination, and press Enter. Escape cancels; the × button clears it. Ctrl+Space and Alt+Space are supported when Windows or another app does not already own them.
 
+Press **Ctrl+Alt+F7** to decrease brightness or **Ctrl+Alt+F8** to increase it by 10 percentage points. The shortcuts adjust the display under the pointer and show its brightness in a toast. If the pointer is outside the active displays, MiniCast uses the foreground window's display. Reassign either shortcut in Settings.
+
+Click or drag the slider in the toast to adjust brightness with the mouse. The toast stays open while you hover or drag, and the change applies when you release the mouse.
+
+![Display Control with brightness and volume sliders, and the brightness shortcut toast](docs/media/display-control.png)
+
+[Watch the 8-second brightness demo](docs/media/brightness-demo.mp4). The demo uses sample display values.
+
 | Type | Result |
 | --- | --- |
 | `notepad` | Find an installed app |

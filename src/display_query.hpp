@@ -21,6 +21,10 @@ inline std::wstring display_instance_key(std::wstring value,bool wmi=false) {
     }
     return value;
 }
+inline bool display_instance_matches(const std::wstring& instance,const std::wstring& pathKey,const std::wstring& interfaceKey) {
+    auto key=display_instance_key(instance,true);
+    return !key.empty()&&key==(pathKey.empty()?interfaceKey:pathKey);
+}
 struct DisplayQuery {
     bool volume=false, relative=false;
     int value=0;

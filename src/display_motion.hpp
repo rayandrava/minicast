@@ -13,6 +13,17 @@ struct DisplaySpring {
         if(std::abs(value-target)<.001f&&std::abs(velocity)<.01f){value=target;velocity=0;}
     }
 };
+struct DisplayIconMotion {
+    bool initialized=false;
+    DisplaySpring level;
+    void reset(float value) {initialized=true;level={value,0};}
+    float update(float value,float seconds,bool immediate) {
+        if(!initialized||immediate)reset(value);
+        else level.step(value,seconds);
+        return std::clamp(level.value,0.f,100.f);
+    }
+    bool moving(float value) const {return initialized&&(level.value!=value||level.velocity!=0);}
+};
 // Direct pointer tracking plus a small spring only for magnetic attraction.
 // Percent/second makes intent detection independent of DPI and track width.
 struct DisplayMotion {

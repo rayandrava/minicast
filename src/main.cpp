@@ -40,11 +40,15 @@
 #include <algorithm>
 #include <chrono>
 #include <array>
+#include <utility>
 
 using namespace mini;
 namespace {
 constexpr UINT MSG_TRAY=WM_APP+1,MSG_APPS=WM_APP+2,MSG_CLIP=WM_APP+3,MSG_RATE=WM_APP+4,MSG_CAMERA=WM_APP+5,MSG_SHOW=WM_APP+6,MSG_STATUS=WM_APP+7,MSG_QUERY=WM_APP+8,MSG_ICONS=WM_APP+9,MSG_DISPLAYS=WM_APP+10;
 constexpr int ID_QUERY=100,TIMER_PASTE=2,TIMER_TOAST=3,TIMER_SMOKE=4,TIMER_TRIM_GRAPHICS=5,TIMER_HISTORY_EXPIRY=6,TIMER_SCROLL=7,TIMER_DISPLAY_FADE=8;
+constexpr int TIMER_DISPLAY_SETTLE=9,TIMER_BRIGHTNESS_TOAST=10,TIMER_BRIGHTNESS_FRAME=11;
+constexpr wchar_t BRIGHTNESS_TOAST_CLASS[]=L"MinicastBrightnessToast";
+constexpr wchar_t BRIGHTNESS_DOWN[]=L"displays.brightness_down",BRIGHTNESS_UP[]=L"displays.brightness_up";
 constexpr int PALETTE_WIDTH=750,PALETTE_HEIGHT=475,ROW_TOP=92,ROW_HEIGHT=38,VISIBLE_ROWS=9,FOOTER_TOP=434;
 constexpr int SETTINGS_COMMAND=201,SETTINGS_HOTKEY=202,SETTINGS_REMOVE=205,SETTINGS_HISTORY=206,SETTINGS_CLEAR=207,SETTINGS_REFRESH=208;
 enum class Mode { Home,Apps,Convert,Emoji,Clipboard,Camera,Displays };
@@ -56,18 +60,39 @@ struct PaletteAction {std::wstring name,shortcut;int command;};
 struct ListPosition {int row;float y;bool header;};
 struct ListLayout {std::array<ListPosition,VISIBLE_ROWS+3> items{};int count=0;};
 struct CapturedClipboard {DWORD sequence;uint64_t generation;std::wstring text;std::vector<unsigned char> dib;};
+struct PalettePaint {
+    ID2D1RenderTarget* target;
+    ID2D1SolidColorBrush* brush;
+};
 const std::pair<const wchar_t*,const wchar_t*> commands[]={
     {L"launcher.open",L"Open launcher"},{L"apps.open",L"Search apps"},{L"converter.units",L"Unit converter"},
     {L"converter.currency",L"Currency converter"},{L"converter.time",L"Time converter"},{L"emoji.open",L"Emoji picker"},
-    {L"displays.open",L"Display Control"},{L"clipboard.open",L"Clipboard history"},{L"camera.toggle",L"Webcam mirror"},{L"clipboard.pause",L"Pause / resume clipboard"}
+    {L"displays.open",L"Display Control"},{BRIGHTNESS_DOWN,L"Decrease brightness"},{BRIGHTNESS_UP,L"Increase brightness"},
+    {L"clipboard.open",L"Clipboard history"},{L"camera.toggle",L"Webcam mirror"},{L"clipboard.pause",L"Pause / resume clipboard"}
 };
 LRESULT CALLBACK window_proc(HWND,UINT,WPARAM,LPARAM);
 LRESULT CALLBACK settings_proc(HWND,UINT,WPARAM,LPARAM);
+LRESULT CALLBACK brightness_toast_proc(HWND,UINT,WPARAM,LPARAM);
 LRESULT CALLBACK edit_proc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 
 struct App {
     HINSTANCE instance;HWND hwnd=nullptr,edit=nullptr,settings=nullptr,previous=nullptr,pasteTarget=nullptr;
     DisplayControl displays;DisplaySnapshot displayState;
+    bool displaySettling=false;
+    HMONITOR brightnessMonitor=nullptr;
+    int brightnessDelta=0;
+    std::wstring brightnessTarget;
+    uint64_t brightnessGeneration=0;
+    HWND brightnessToast=nullptr;
+    LayeredSurface brightnessSurface;
+    std::wstring brightnessDetail;
+    std::wstring brightnessToastDevice;
+    uint64_t brightnessToastGeneration=0;
+    int brightnessValue=-1;
+    int brightnessDragValue=-1;
+    bool brightnessToastHovered=false;
+    DisplayIconMotion brightnessIconMotion;
+    std::chrono::steady_clock::time_point brightnessIconTick{};
     std::map<std::wstring,std::wstring> displayNames,displayAudio;
     std::map<std::wstring,std::vector<DisplayWrite>> displayPresets;
     std::map<std::wstring,std::vector<std::wstring>> displayGroups;
@@ -76,6 +101,14 @@ struct App {
     std::wstring displayDragId;uint64_t displayDragGeneration=0;
     float displayDragLeft=0,displayDragWidth=1,displayDragOffset=0;
     DisplayMotion displayMotion[2];std::wstring displayMotionId[2];
+    DisplayIconMotion displayIconMotion[2];
+    Com<ID2D1StrokeStyle> displayIconStroke;
+    static bool display_icons_animate(){
+        BOOL enabled=TRUE;
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0);
+        return enabled!=FALSE;
+    }
+    bool animateDisplayIcons=display_icons_animate();
     std::chrono::steady_clock::time_point displayPointerTime{};
     float displayTextAlpha[2][2]={{1,1},{1,1}};
     std::chrono::steady_clock::time_point displayFadeTime[2]{};
@@ -111,8 +144,18 @@ struct App {
     HWND control(HWND parent,const wchar_t* cls,const wchar_t* text,DWORD style,int x,int y,int w,int h,int id){auto c=CreateWindowExW(0,cls,text,WS_CHILD|WS_VISIBLE|style,x,y,w,h,parent,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);SendMessageW(c,WM_SETFONT,reinterpret_cast<WPARAM>(settingsFont),TRUE);return c;}
     void load_settings(){
         auto bytes=read_bytes(dir/L"settings.txt",1024*1024);std::istringstream in(std::string(bytes.begin(),bytes.end()));std::string line;
+        int settingsVersion=0;
+        {std::istringstream header(std::string(bytes.begin(),bytes.end()));std::string type;
+            if(header>>type&&type=="version")header>>settingsVersion;}
         while(std::getline(in,line)){std::istringstream row(line);std::string type;row>>type;if(type=="history"){int v=0;row>>v;historyEnabled=v==1;}else if(type=="history_retention_days"){int days=7;row>>days;historyRetentionDays=normalize_history_retention_days(days);}else if(type=="close_to_tray"){int v=1;row>>v;keepRunning=v!=0;}else if(type=="startup_setup"){int v=0;row>>v;startupSetupDone=v==1;}else if(type=="position"){LONG x,y,w,h;if(row>>x>>y&&x>=-1000000&&x<=1000000&&y>=-1000000&&y<=1000000){savedPosition={x,y};positionSaved=true;if(row>>w>>h&&w>0&&h>0&&w<=16384&&h<=16384)savedSize={w,h};}}else if(type=="bind"){UINT mods,key;std::string id;if(row>>mods>>key){std::getline(row,id);if(!id.empty()&&id[0]==' ')id.erase(id.begin());auto wide=widen(id);if(!wide.empty()&&key>0&&key<256&&(mods&~15u)==0&&bindings.size()<200)bindings.push_back({wide,mods,key});}}}
         if(bytes.empty()&&!isolatedData)bindings.push_back({L"launcher.open",MOD_CONTROL|MOD_ALT,VK_SPACE});
+        if(settingsVersion<2&&!isolatedData){
+            for(const auto& binding:{Binding{BRIGHTNESS_DOWN,MOD_CONTROL|MOD_ALT,VK_F7},Binding{BRIGHTNESS_UP,MOD_CONTROL|MOD_ALT,VK_F8}}){
+                if(std::none_of(bindings.begin(),bindings.end(),[&](const Binding& existing){
+                    return existing.id==binding.id||(existing.modifiers==binding.modifiers&&existing.key==binding.key);
+                }))bindings.push_back(binding);
+            }
+        }
         for(auto& b:bindings){
             int id=nextHotkey++;
             if(RegisterHotKey(hwnd,id,b.modifiers|MOD_NOREPEAT,b.key)){
@@ -128,7 +171,7 @@ struct App {
         // dispatcher or clipboard worker. Existing callers save current state.
         const auto& savedBindings=proposedBindings?*proposedBindings:bindings;
         std::ostringstream out;
-        out<<"version 1\nhistory "<<(proposedHistory.value_or(historyEnabled.load())?1:0)
+        out<<"version 2\nhistory "<<(proposedHistory.value_or(historyEnabled.load())?1:0)
             <<"\nhistory_retention_days "<<historyRetentionDays<<"\nclose_to_tray "<<(keepRunning?1:0)
             <<"\nstartup_setup "<<(startupSetupDone?1:0)<<"\n";
         if(positionSaved)out<<"position "<<savedPosition.x<<" "<<savedPosition.y<<" "<<savedSize.cx<<" "<<savedSize.cy<<"\n";
@@ -270,12 +313,20 @@ struct App {
         if(rateWorker.joinable())rateWorker.join();rateBusy=true;rateError.clear();
         rateWorker=std::thread([this]{auto* snapshot=new RateSnapshot(fetch_daily_rates());if(exiting||!PostMessageW(hwnd,MSG_RATE,0,reinterpret_cast<LPARAM>(snapshot)))delete snapshot;});
     }
+    void text(PalettePaint paint,const std::wstring& s,float x,float y,float w,float h,IDWriteTextFormat* font,D2D1_COLOR_F color){
+        if(auto layout=textLayouts.get(textFactory.p,font,s,w,h)){paint.brush->SetColor(color);paint.target->DrawTextLayout(D2D1::Point2F(x,y),layout,paint.brush,D2D1_DRAW_TEXT_OPTIONS_CLIP|D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);}
+    }
     void text(const std::wstring& s,float x,float y,float w,float h,IDWriteTextFormat* font,D2D1_COLOR_F color){
-        if(auto layout=textLayouts.get(textFactory.p,font,s,w,h)){brush->SetColor(color);target->DrawTextLayout(D2D1::Point2F(x,y),layout,brush.p,D2D1_DRAW_TEXT_OPTIONS_CLIP|D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);}
+        text({target.p,brush.p},s,x,y,w,h,font,color);
     }
     static D2D1_COLOR_F color(int r,int g,int b,float a=1){return D2D1::ColorF(r/255.f,g/255.f,b/255.f,a);}
-    void rect(float x,float y,float w,float h,D2D1_COLOR_F c,float radius=0){brush->SetColor(c);if(radius)target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x,y,x+w,y+h),radius,radius),brush.p);else target->FillRectangle(D2D1::RectF(x,y,x+w,y+h),brush.p);}
-    bool init_graphics(){
+    void rect(PalettePaint paint,float x,float y,float w,float h,D2D1_COLOR_F c,float radius=0){
+        paint.brush->SetColor(c);
+        if(radius)paint.target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x,y,x+w,y+h),radius,radius),paint.brush);
+        else paint.target->FillRectangle(D2D1::RectF(x,y,x+w,y+h),paint.brush);
+    }
+    void rect(float x,float y,float w,float h,D2D1_COLOR_F c,float radius=0){rect({target.p,brush.p},x,y,w,h,c,radius);}
+    bool init_drawing_resources(){
         if(!factory&&FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,IID_ID2D1Factory,nullptr,reinterpret_cast<void**>(factory.put()))))return false;
         if(!textFactory){if(FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(textFactory.put()))))return false;
             textFactory->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,14,L"en-us",body.put());
@@ -286,8 +337,12 @@ struct App {
             if(previewText)previewText->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
             for(auto* f:{body.p,small.p,heading.p,icon.p})if(f){f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};Com<IDWriteInlineObject> ellipsis;textFactory->CreateEllipsisTrimmingSign(f,ellipsis.put());f->SetTrimming(&trimming,ellipsis.p);}
         }
+        return bool(body)&&bool(small)&&bool(heading)&&bool(icon);
+    }
+    bool init_graphics(){
+        if(!init_drawing_resources())return false;
         if(!target){if(!surface.create(hwnd,factory.p,target,light))return false;target->CreateSolidColorBrush(color(255,255,255),brush.put());}
-        return bool(brush)&&bool(body)&&bool(small)&&bool(heading)&&bool(icon);
+        return bool(brush);
     }
     void draw_icon(const std::string& name,float x,float y,float size,D2D1_COLOR_F tint){brush->SetColor(tint);lucide.draw(factory.p,target.p,brush.p,name,x,y,size);}
     void release_graphics(){clipboardBitmap.reset();clipboardBitmapIdentity=0;iconBitmaps.clear();cameraBitmap.reset();brush.reset();target.reset();surface.reset();cameraSequence=0;}
@@ -307,7 +362,7 @@ struct App {
     }
 #include "palette.inl"
     void hint(){InvalidateRect(edit,nullptr,TRUE);}
-    void set_mode(Mode next){popup=0;gridOffset=0;cameraPending=false;if(mode==Mode::Camera&&next!=Mode::Camera){camera.stop();cameraBitmap.reset();cameraSequence=0;}mode=next;query.clear();SetWindowTextW(edit,L"");selected=scroll=0;hint();if(next==Mode::Displays){load_display_settings();refresh_displays();}displayFocus=-1;if(next==Mode::Camera)cameraPending=!camera.start(hwnd,MSG_CAMERA,cameraDevice);rebuild(false);if(IsWindowVisible(hwnd))SetFocus(edit);}
+    void set_mode(Mode next){popup=0;gridOffset=0;cameraPending=false;if(mode==Mode::Camera&&next!=Mode::Camera){camera.stop();cameraBitmap.reset();cameraSequence=0;}mode=next;query.clear();SetWindowTextW(edit,L"");selected=scroll=0;hint();if(next==Mode::Displays){load_display_settings();displayState=displays.snapshot();if(!displayState.busy&&!displaySettling)refresh_displays();}displayFocus=-1;if(next==Mode::Camera)cameraPending=!camera.start(hwnd,MSG_CAMERA,cameraDevice);rebuild(false);if(IsWindowVisible(hwnd))SetFocus(edit);}
     void refresh_region(){auto current=local_currency_code();if(current!=localCurrency){localCurrency=std::move(current);rebuild();}}
     void place_palette(){
         POINT point=savedPosition;if(!positionSaved)GetCursorPos(&point);
@@ -409,6 +464,7 @@ struct App {
         else hide(false);
     }
     void command(const std::wstring& id){
+        if(id==BRIGHTNESS_DOWN||id==BRIGHTNESS_UP){adjust_brightness(id==BRIGHTNESS_DOWN?-10:10);return;}
         if(id.starts_with(L"app:")){auto target=id.substr(4);auto it=std::find_if(apps.begin(),apps.end(),[&](auto& a){return a.target==target;});if(it!=apps.end()){auto item=*it;if(launch_app(hwnd,item))record_launch(target);}else{show(Mode::Apps,false);notify(L"This shortcut's app is no longer indexed.");}return;}
         if(id==L"clipboard.pause"){enable_history(!historyEnabled);return;}
         Mode next=Mode::Home;if(id==L"displays.open")next=Mode::Displays;if(id==L"apps.open")next=Mode::Apps;if(id.starts_with(L"converter."))next=Mode::Convert;if(id==L"emoji.open")next=Mode::Emoji;if(id==L"clipboard.open")next=Mode::Clipboard;if(id==L"camera.toggle")next=Mode::Camera;
@@ -485,6 +541,51 @@ LRESULT CALLBACK edit_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD
     if(msg==WM_PAINT&&!search_input_is_composited(hwnd)){auto result=DefSubclassProc(hwnd,msg,wp,lp);if(GetWindowTextLengthW(hwnd)==0){HDC dc=GetDC(hwnd);auto previous=SelectObject(dc,app->inputFont);SetTextColor(dc,app->light?RGB(149,152,155):RGB(142,142,153));SetBkMode(dc,TRANSPARENT);RECT rect;GetClientRect(hwnd,&rect);auto text=app->placeholder();DrawTextW(dc,text.c_str(),-1,&rect,DT_LEFT|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);SelectObject(dc,previous);ReleaseDC(hwnd,dc);}return result;}
     if(msg==WM_CHAR&&!app->composing&&(wp==VK_RETURN||wp==VK_ESCAPE||wp==VK_TAB||wp==1||wp==11||wp==127))return 0;return DefSubclassProc(hwnd,msg,wp,lp);
 }
+LRESULT CALLBACK brightness_toast_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
+    if(!app)return DefWindowProcW(hwnd,msg,wp,lp);
+    switch(msg){
+        case WM_PAINT:{
+            PAINTSTRUCT paint;
+            BeginPaint(hwnd,&paint);
+            if(IsWindowVisible(hwnd))app->paint_brightness_toast();
+            EndPaint(hwnd,&paint);
+            return 0;
+        }
+        case WM_ERASEBKGND:return 1;
+        case WM_NCHITTEST:{
+            POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+            ScreenToClient(hwnd,&point);
+            return app->brightness_toast_hit(point)?HTCLIENT:HTTRANSPARENT;
+        }
+        case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
+        case WM_SETCURSOR:{
+            POINT point{};
+            if(app->brightnessValue>=0&&!app->brightnessToastDevice.empty()&&
+                GetCursorPos(&point)&&ScreenToClient(hwnd,&point)&&app->brightness_slider_hit(point)){
+                SetCursor(LoadCursorW(nullptr,IDC_HAND));
+                return TRUE;
+            }
+            break;
+        }
+        case WM_MOUSEMOVE:
+            app->set_brightness_toast_hover(true);
+            if(app->brightnessDragValue>=0)app->sample_brightness_drag({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
+            return 0;
+        case WM_MOUSELEAVE:app->set_brightness_toast_hover(false);return 0;
+        case WM_LBUTTONDOWN:app->start_brightness_drag({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});return 0;
+        case WM_LBUTTONUP:
+            if(app->brightnessDragValue>=0){
+                app->sample_brightness_drag({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
+                app->finish_brightness_drag();
+            }
+            return 0;
+        case WM_CANCELMODE:app->cancel_brightness_drag();return 0;
+        case WM_TIMER:
+            if(wp==TIMER_BRIGHTNESS_FRAME){app->brightness_toast_frame();return 0;}
+            break;
+    }
+    return DefWindowProcW(hwnd,msg,wp,lp);
+}
 LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     if(!app)return DefWindowProcW(hwnd,msg,wp,lp);
     static const UINT taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
@@ -502,6 +603,8 @@ LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         case MSG_DISPLAYS:app->accept_displays();return 0;
         case MSG_ICONS:if(IsWindowVisible(hwnd))app->invalidate();return 0;
         case WM_TIMER:
+            if(wp==TIMER_DISPLAY_SETTLE){app->settle_displays();return 0;}
+            if(wp==TIMER_BRIGHTNESS_TOAST){app->expire_brightness_toast();return 0;}
             if(wp==TIMER_DISPLAY_FADE){KillTimer(hwnd,TIMER_DISPLAY_FADE);app->invalidate();return 0;}
             if(wp==TIMER_SCROLL){app->animate_scroll();return 0;}
             if(wp==TIMER_HISTORY_EXPIRY){if(app->expire_history()&&app->resultMode==Mode::Clipboard)app->rebuild();}
@@ -533,11 +636,11 @@ LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         case WM_MOUSELEAVE:app->hover=-1;app->invalidate();return 0;
         case WM_MOUSEWHEEL:app->wheel(GET_WHEEL_DELTA_WPARAM(wp));return 0;
         case WM_DPICHANGED:{auto* r=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);app->layout();app->invalidate();return 0;}
-        case WM_DEVICECHANGE:case WM_DISPLAYCHANGE:app->displays.invalidate();if(app->mode==Mode::Displays&&IsWindowVisible(hwnd))app->refresh_displays();app->tray(true);app->invalidate();return 0; // Restore/clamp on the next show, without visible intermediate moves.
+        case WM_DEVICECHANGE:case WM_DISPLAYCHANGE:app->invalidate_displays(true);app->tray(true);app->invalidate();return 0;
         case WM_SIZE:if(app->target){if(!app->surface.resize(LOWORD(lp),HIWORD(lp)))app->release_graphics();app->invalidate();}return 0;
         case WM_ACTIVATEAPP:if(!wp&&!app->inspectWindow&&IsWindowVisible(hwnd))app->hide(false);return 0;
         case WM_TIMECHANGE:if(app->expire_history()&&app->resultMode==Mode::Clipboard)app->rebuild();return 0;
-        case WM_POWERBROADCAST:if(wp==PBT_APMSUSPEND){app->displays.invalidate();app->cameraPending=false;app->camera.stop();}else if(wp==PBT_APMRESUMEAUTOMATIC){if(app->mode==Mode::Displays&&IsWindowVisible(hwnd))app->refresh_displays();if(app->expire_history()&&app->resultMode==Mode::Clipboard)app->rebuild();}return TRUE;
+        case WM_POWERBROADCAST:if(wp==PBT_APMSUSPEND){app->invalidate_displays(false);app->cameraPending=false;app->camera.stop();}else if(wp==PBT_APMRESUMEAUTOMATIC){app->invalidate_displays(true);if(app->expire_history()&&app->resultMode==Mode::Clipboard)app->rebuild();}return TRUE;
         case WM_WTSSESSION_CHANGE:if(wp==WTS_SESSION_LOCK){app->cameraPending=false;app->camera.stop();}return 0;
         case WM_CLOSE:if(app->keepRunning)app->hide();else DestroyWindow(hwnd);return 0;
         case WM_DESTROY:{app->exiting=true;app->camera.stop();RemoveClipboardFormatListener(hwnd);WTSUnRegisterSessionNotification(hwnd);NOTIFYICONDATAW d{sizeof(d)};d.hWnd=hwnd;d.uID=1;Shell_NotifyIconW(NIM_DELETE,&d);for(auto& [id,command]:app->hotkeys)UnregisterHotKey(hwnd,id);PostQuitMessage(0);return 0;}
@@ -574,6 +677,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     auto application=std::make_unique<App>(instance,overrideDir);app=application.get();app->smoke=smoke;app->inspectWindow=inspect;
     WNDCLASSEXW wc{sizeof(wc)};wc.hInstance=instance;wc.lpfnWndProc=window_proc;wc.lpszClassName=paletteClass.c_str();wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=app->brandIcons.large();wc.hIconSm=app->brandIcons.small();wc.style=CS_DROPSHADOW|CS_DBLCLKS;RegisterClassExW(&wc);
     wc.lpfnWndProc=settings_proc;wc.lpszClassName=L"MinicastSettings";wc.hbrBackground=GetSysColorBrush(COLOR_BTNFACE);RegisterClassExW(&wc);
+    wc.lpfnWndProc=brightness_toast_proc;wc.lpszClassName=BRIGHTNESS_TOAST_CLASS;wc.hbrBackground=nullptr;wc.style=0;RegisterClassExW(&wc);
     DWORD extendedStyle=WS_EX_TOPMOST|(inspect?WS_EX_APPWINDOW:WS_EX_TOOLWINDOW);
     app->hwnd=CreateWindowExW(extendedStyle,paletteClass.c_str(),app->isolatedData?L"Minicast — Test Profile":L"Minicast",WS_POPUP|WS_CLIPCHILDREN,100,100,PALETTE_WIDTH,PALETTE_HEIGHT,nullptr,nullptr,instance,nullptr);if(!app->hwnd)return 1;
     apply_window_theme(app->hwnd,app->light);apply_palette_frame(app->hwnd);

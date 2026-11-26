@@ -39,4 +39,18 @@ public:
     void trim();
     HRESULT present();
 };
+
+// Popup surface with per-pixel alpha, including the shadow and rounded edges.
+class LayeredSurface {
+    HDC dc=nullptr;
+    HBITMAP bitmap=nullptr;
+    HGDIOBJ previous=nullptr;
+    SIZE size{};
+    Com<ID2D1DCRenderTarget> render;
+public:
+    ~LayeredSurface(){reset();}
+    void reset();
+    ID2D1RenderTarget* prepare(ID2D1Factory* factory,LONG width,LONG height);
+    bool present(HWND hwnd) const;
+};
 }

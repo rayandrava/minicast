@@ -12,6 +12,9 @@ int main(){
     check(display_instance_key(LR"(DISPLAY\ABC123\serial_name)",true)==LR"(display\abc123\serial_name)","non-numeric instance suffix is preserved");
     check(display_instance_key(LR"(DISPLAY\ABC123\serial_12)",true)==LR"(display\abc123\serial)","numeric WMI suffix is normalized");
     check(display_instance_key(L"").empty(),"empty identifier does not invent a match");
+    auto instance=LR"(DISPLAY\LEN403D\5&282d5d01&0&UID256_0)";
+    check(display_instance_matches(instance,L"",panel),"GDI interface matches when the active path has no identifier");
+    check(!display_instance_matches(instance,LR"(display\len403d\5&282d5d01&0&uid257)",panel),"active path takes priority over the enumerated fallback");
     auto q=parse_display_query(L"brightness Dell UltraSharp 60%");
     check(q&&q->target==L"Dell UltraSharp"&&q->value==60&&!q->relative&&!q->volume,"multiword target and percent");
     q=parse_display_query(L"volume left -10");check(q&&q->volume&&q->relative&&q->value==-10&&q->target==L"left","relative volume");
@@ -42,6 +45,10 @@ int main(){
     check(devices[0].brightness==-1,"failed readback stays unavailable rather than showing false success");
     overlay_display_writes(devices,{{L"disconnected",false,50}});
     check(devices.size()==2&&devices[0].brightness==-1,"disconnected target does not leak into another monitor");
+    devices[0].bounds={-1920,0,0,1080};devices[0].brightness=68;
+    devices[1].bounds={0,0,1920,1080};devices[1].audio=true;
+    check(display_brightness_at(devices,{-1920,0,0,1080})==&devices[0],"hotkey targets the display at the pointer, including negative coordinates");
+    check(!display_brightness_at(devices,{0,0,1920,1080}),"hotkey never falls back to another display when the selected one lacks brightness");
     check(display_text_opacity(40,20,80)==0,"text yields when handle is underneath");
     check(display_text_opacity(8,20,80)==.5f,"text fades gradually before overlap");
     check(display_text_opacity(-4,20,80)==1&&display_text_opacity(104,20,80)==1,"text remains opaque away from handle");
@@ -72,6 +79,15 @@ int main(){
     check(!edge.animating()&&edge.visual()==100,"release animation settles and stops");
     DisplaySpring one,two;one.step(1,.032f);two.step(1,.016f);two.step(1,.016f);
     check(std::abs(one.value-two.value)<.0001f,"spring response is independent of frame subdivision");
+    DisplayIconMotion indicator;
+    check(indicator.update(40,.016f,false)==40,"opening a slider shows its current indicator");
+    check(indicator.update(75,.016f,true)==75&&!indicator.moving(75),"dragging and reduced motion show the new level immediately");
+    float rising=indicator.update(100,.016f,false);
+    check(rising>75&&rising<100&&indicator.moving(100),"a discrete change interpolates the icon from its displayed level");
+    float reversing=indicator.update(0,.016f,false);
+    check(reversing>0&&reversing<rising,"a change in direction retargets the existing icon motion");
+    for(int frame=0;frame<90;++frame)indicator.update(0,.016f,false);
+    check(indicator.level.value==0&&!indicator.moving(0),"indicator reaches the zero state and stops scheduling frames");
     DisplayMotion cancel;cancel.begin(39);cancel.step(.1f);cancel={};
     check(!cancel.valid&&!cancel.animating(),"cancel clears both gesture and animation");
     std::vector<DisplayDevice> desk(5);
